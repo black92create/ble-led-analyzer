@@ -77,7 +77,7 @@ class BleManager(private val context: Context) {
         private const val WRITE_TIMEOUT_MS = 3000L
 
         private val TARGET_KEYWORDS = listOf(
-            "led lamp",
+            "led lamp", "ledlamp", "ledcar", "led dmx", "leddmx", "atw-pdl", "elk-", "elk~",
             "colourful led",
             "colorful led",
             "lotus lantern",
@@ -114,6 +114,10 @@ class BleManager(private val context: Context) {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
+    private val stopTimedScan = Runnable { stopScan() }
+    private val _scanStatus = MutableStateFlow("ライトの電源を入れ、専用アプリの接続を切ってください")
+    val scanStatus = _scanStatus.asStateFlow()
+
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             handleScanResult(result)
@@ -127,17 +131,20 @@ class BleManager(private val context: Context) {
 
         override fun onScanFailed(errorCode: Int) {
             _isScanning.value = false
+            mainHandler.removeCallbacks(stopTimedScan)
+            _scanStatus.value = "検索失敗 ($errorCode) ・少し待って再試行してください"
             appendLog("SCAN", "スキャン失敗 (errorCode=$errorCode)")
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun handleScanResult(result: ScanResult) {
+        if (!_isScanning.value) return
         val device = result.device ?: return
         val address = device.address ?: return
         val rawName = if (hasConnectPermission()) {
             try {
-                device.name ?: result.scanRecord?.deviceName
+                result.scanRecord?.deviceName ?: device.name
             } catch (_: SecurityException) {
                 result.scanRecord?.deviceName
             }
@@ -214,11 +221,13 @@ class BleManager(private val context: Context) {
         }
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
+            _scanStatus.value = "Bluetoothが無効か非対応です"
             appendLog("BLE", "Bluetoothが無効か非対応です")
             return
         }
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
+            _scanStatus.value = "BLEスキャナーを取得できません"
             appendLog("BLE", "BLEスキャナーを取得できません")
             return
         }
@@ -236,12 +245,16 @@ class BleManager(private val context: Context) {
         try {
             scanner.startScan(null, settings, scanCallback)
             _isScanning.value = true
+            _scanStatus.value = "検索中 ・20秒で自動停止します"
+            mainHandler.postDelayed(stopTimedScan, 20_000L)
             appendLog("SCAN", "BLEスキャンを開始しました")
         } catch (e: SecurityException) {
             _isScanning.value = false
+            _scanStatus.value = "スキャン開始で権限エラー: ${e.message}"
             appendLog("PERM", "スキャン開始で権限エラー: ${e.message}")
         } catch (e: Exception) {
             _isScanning.value = false
+            _scanStatus.value = "スキャン開始エラー: ${e.message}"
             appendLog("SCAN", "スキャン開始エラー: ${e.message}")
         }
     }
@@ -249,8 +262,9 @@ class BleManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun stopScan() {
         if (!_isScanning.value) return
-        val scanner = bluetoothAdapter?.bluetoothLeScanner
+        mainHandler.removeCallbacks(stopTimedScan)
         try {
+            val scanner = bluetoothAdapter?.bluetoothLeScanner
             if (hasScanPermission()) {
                 scanner?.stopScan(scanCallback)
             }
@@ -258,7 +272,9 @@ class BleManager(private val context: Context) {
             appendLog("SCAN", "スキャン停止エラー: ${e.message}")
         } finally {
             _isScanning.value = false
-            appendLog("SCAN", "BLEスキャンを停止しました")
+            _scanStatus.value = if (scannedMap.isEmpty()) "検出なし ・電源と他アプリの接続を確認してください"
+                else "検索完了 ・再検索すると一覧が更新されます"
+            appendLog("SCAN", "スキャン停止 ・検出 ${scannedMap.size}件")
         }
     }
 
