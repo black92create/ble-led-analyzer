@@ -24,7 +24,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="BLE LED Analyzer"
+        android:label="BLE LED Analyzer 1.1"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
