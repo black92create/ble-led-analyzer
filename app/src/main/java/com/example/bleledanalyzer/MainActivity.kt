@@ -110,7 +110,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
     val scope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var hexInput by remember { mutableStateOf("7E 00 04 F0 00 01 FF 00 EF") }
+    var hexInput by remember { mutableStateOf("") }
     var selectedDeviceAddress by remember { mutableStateOf<String?>(null) }
     var selectedCharKey by remember { mutableStateOf<String?>(null) }
     var hciResult by remember { mutableStateOf<HciParseResult?>(null) }
@@ -169,8 +169,8 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
             selectedDeviceAddress = connectedDevices.first().address
         }
         val activeDevice = connectedDevices.find { it.address == selectedDeviceAddress }
-        if (activeDevice != null && selectedCharKey == null) {
-            selectedCharKey = activeDevice.characteristics.firstOrNull { it.isWritable }?.key
+        if (activeDevice?.characteristics?.none { it.isWritable && it.key == selectedCharKey } != false) {
+            selectedCharKey = null
         }
     }
 
@@ -194,7 +194,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                 ) {
                     Column {
                         Text(
-                            text = "BLE LED Analyzer",
+                            text = "BLE LED Analyzer 1.1",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -258,6 +258,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
             when (selectedTab) {
                 0 -> ScanConnectTab(
                     isScanning = isScanning,
+                    status = bleManager.scanStatus.collectAsState().value,
                     scannedDevices = scannedDevices,
                     connectedAddresses = connectedDevices.map { it.address }.toSet(),
                     onStartScan = {
@@ -282,8 +283,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                     logs = logs,
                     onSelectDevice = { address ->
                         selectedDeviceAddress = address
-                        val dev = connectedDevices.find { it.address == address }
-                        selectedCharKey = dev?.characteristics?.firstOrNull { it.isWritable }?.key
+                        selectedCharKey = null
                     },
                     onSelectChar = { key -> selectedCharKey = key },
                     onHexInputChange = { hexInput = it },
@@ -298,9 +298,6 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                         } else {
                             bleManager.appendLog("ERR", "送信先デバイスとCharacteristicを選択してください")
                         }
-                    },
-                    onBroadcastAll = {
-                        bleManager.broadcastWriteHex(hexInput)
                     },
                     onClearLogs = { bleManager.clearLogs() }
                 )
@@ -321,6 +318,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                     onSelectCommand = { cmd ->
                         if (cmd.payloadHex.isNotBlank()) {
                             hexInput = cmd.payloadHex
+                            selectedCharKey = null
                             bleManager.appendLog(
                                 "HCI",
                                 "タブ2へセット: ${cmd.handleHex} -> ${cmd.payloadHex}"
@@ -337,6 +335,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
 @Composable
 private fun ScanConnectTab(
     isScanning: Boolean,
+    status: String,
     scannedDevices: List<ScannedDevice>,
     connectedAddresses: Set<String>,
     onStartScan: () -> Unit,
@@ -377,13 +376,15 @@ private fun ScanConnectTab(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "検出デバイス: ${scannedDevices.size}件（対象候補・RSSI順）",
+            text = "検出 ${scannedDevices.size}件  /  名前の候補 ${scannedDevices.count { it.isTargetCandidate }}件  ・候補優先",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(8.dp))
         if (scannedDevices.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -392,7 +393,7 @@ private fun ScanConnectTab(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isScanning) "スキャン中..." else "「BLEスキャン開始」を押してください",
+                    text = if (isScanning) "周囲の機器を探しています…" else "「BLEスキャン開始」を押してください",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -439,7 +440,7 @@ private fun ScanConnectTab(
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
-                                                text = "対象候補",
+                                                text = if (device.name.startsWith("ATW-PDL", true)) "上段候補" else "候補",
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 fontSize = 10.sp,
                                                 color = MaterialTheme.colorScheme.primary
@@ -490,10 +491,25 @@ private fun GattSendTab(
     onSelectChar: (String) -> Unit,
     onHexInputChange: (String) -> Unit,
     onSendSelected: () -> Unit,
-    onBroadcastAll: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     val activeDevice = connectedDevices.find { it.address == selectedDeviceAddress }
+    val destination = activeDevice?.characteristics?.singleOrNull { it.key == selectedCharKey && it.isWritable }
+    var confirming by remember(activeDevice?.address, destination, hexInput) { mutableStateOf(false) }
+    if (confirming && activeDevice != null && destination != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("この機器に送信しますか？") },
+            text = {
+                LazyColumn {
+                    item { Text("${activeDevice.name}\n${activeDevice.address}\n\nService\n${destination.serviceUuid}\nCharacteristic\n${destination.charUuid}\n\nHex\n$hexInput") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { confirming = false; onSendSelected() }) { Text("送信") } },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("キャンセル") } }
+        )
+    }
+
     val logListState = rememberLazyListState()
 
     LaunchedEffect(logs.size) {
@@ -523,22 +539,11 @@ private fun GattSendTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = onSendSelected,
+                onClick = { confirming = true },
                 modifier = Modifier.weight(1f),
-                enabled = selectedDeviceAddress != null && selectedCharKey != null
+                enabled = destination != null && hexInput.isNotBlank()
             ) {
-                Text("選択UUIDへ送信", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Button(
-                onClick = onBroadcastAll,
-                modifier = Modifier.weight(1f),
-                enabled = connectedDevices.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary
-                )
-            ) {
-                Text("全デバイス一斉送信", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("送信先を確認", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
