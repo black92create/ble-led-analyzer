@@ -144,7 +144,7 @@ class BleManager(private val context: Context) {
         val address = device.address ?: return
         val rawName = if (hasConnectPermission()) {
             try {
-                result.scanRecord?.deviceName ?: device.name
+                result.scanRecord?.deviceName?.takeIf { it.isNotBlank() && !it.equals("Unknown", true) } ?: device.name
             } catch (_: SecurityException) {
                 result.scanRecord?.deviceName
             }
@@ -169,6 +169,22 @@ class BleManager(private val context: Context) {
             isTargetCandidate = isTarget || (existing?.isTargetCandidate == true)
         )
         publishScannedDevices()
+    }
+
+    private fun discardUnconnectedResults() {
+        scannedMap.keys.toList().forEach { address ->
+            if (!deviceInfoMap.containsKey(address) && !connectedGatts.containsKey(address)) {
+                scannedMap.remove(address)
+            }
+        }
+        publishScannedDevices()
+    }
+
+    fun clearScanResults() {
+        if (_isScanning.value) return
+        discardUnconnectedResults()
+        _scanStatus.value = if (scannedMap.isEmpty()) "一覧を消去しました"
+            else "接続中の機器を残して一覧を消去しました"
     }
 
     private fun publishScannedDevices() {
@@ -235,8 +251,7 @@ class BleManager(private val context: Context) {
             return
         }
 
-        scannedMap.clear()
-        publishScannedDevices()
+        discardUnconnectedResults()
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
