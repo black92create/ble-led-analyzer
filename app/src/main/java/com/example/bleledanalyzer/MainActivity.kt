@@ -197,7 +197,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                 ) {
                     Column {
                         Text(
-                            text = "BLE LED Analyzer 1.4",
+                            text = "BLE LED Analyzer 1.5",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )

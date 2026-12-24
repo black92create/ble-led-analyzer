@@ -71,27 +71,73 @@ object HciLogParser {
     }
 
     private fun parseZipStream(inputStream: InputStream, zipName: String): HciParseResult {
+        val allEntryNames = mutableListOf<String>()
+        // name -> bytes for every entry whose name contains "btsnoop"
+        val candidates = mutableListOf<Pair<String, ByteArray>>()
+
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                val entryName = entry.name.lowercase(Locale.ROOT)
-                if (!entry.isDirectory &&
-                    (entryName.endsWith("btsnoop_hci.log") || entryName.endsWith("btsnoop_hci.cfa"))
-                ) {
-                    val commands = parseBtsnoopStream(BufferedInputStream(zis))
-                    return HciParseResult(
-                        sourceName = "$zipName -> ${entry.name}",
-                        commands = commands
-                    )
+                if (!entry.isDirectory) {
+                    allEntryNames.add(entry.name)
+                    if (entry.name.lowercase(Locale.ROOT).contains("btsnoop")) {
+                        candidates.add(entry.name to zis.readBytes())
+                    }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
+
+        if (candidates.isEmpty()) {
+            val keywords = listOf("bluetooth", "bt", "snoop", "hci")
+            val related = allEntryNames.filter { name ->
+                val lower = name.lowercase(Locale.ROOT)
+                keywords.any { lower.contains(it) }
+            }
+            val detail = if (related.isNotEmpty()) {
+                "関連しそうなエントリ（${related.size}件）:\n" +
+                    related.take(20).joinToString("\n")
+            } else {
+                "エントリ総数: ${allEntryNames.size}件、先頭${minOf(20, allEntryNames.size)}件:\n" +
+                    allEntryNames.take(20).joinToString("\n")
+            }
+            return HciParseResult(
+                sourceName = zipName,
+                commands = emptyList(),
+                error = "ZIP内に btsnoop を含むファイルが見つかりませんでした\n$detail"
+            )
+        }
+
+        // Priority: *.log first, then *.cfa, then anything else (stable within each group)
+        fun priority(name: String): Int {
+            val lower = name.lowercase(Locale.ROOT)
+            return when {
+                lower.endsWith(".log") -> 0
+                lower.endsWith(".cfa") -> 1
+                else -> 2
+            }
+        }
+        val sorted = candidates.sortedBy { priority(it.first) }
+
+        val failures = mutableListOf<String>()
+        for ((name, bytes) in sorted) {
+            try {
+                val commands = parseBtsnoopStream(BufferedInputStream(bytes.inputStream()))
+                return HciParseResult(
+                    sourceName = "$zipName -> $name",
+                    commands = commands
+                )
+            } catch (e: Exception) {
+                failures.add("$name: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+
         return HciParseResult(
             sourceName = zipName,
             commands = emptyList(),
-            error = "ZIP内に btsnoop_hci.log / btsnoop_hci.cfa が見つかりませんでした"
+            error = "btsnoop候補${sorted.size}件を解析できませんでした\n" +
+                failures.take(20).joinToString("\n")
         )
     }
 
