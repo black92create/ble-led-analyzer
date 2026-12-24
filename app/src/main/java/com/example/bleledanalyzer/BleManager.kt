@@ -34,8 +34,12 @@ data class ScannedDevice(
     val address: String,
     val name: String,
     val rssi: Int,
-    val isTargetCandidate: Boolean
-)
+    val isTargetCandidate: Boolean,
+    val serviceUuids: List<String> = emptyList(),
+    val lastSeenMs: Long = 0L
+) {
+    val isUnknown: Boolean get() = name.equals("Unknown", ignoreCase = true)
+}
 
 data class GattCharInfo(
     val serviceUuid: String,
@@ -75,6 +79,15 @@ class BleManager(private val context: Context) {
         const val MAX_CONNECTIONS = 4
         const val MAX_LOGS = 100
         private const val WRITE_TIMEOUT_MS = 3000L
+        private const val SCAN_DURATION_MS = 20_000L
+        private const val STALE_AFTER_MS = 15_000L
+        private const val PRUNE_INTERVAL_MS = 2_000L
+
+        // よくあるLEDコントローラーのサービスUUID（短縮形）。
+        // 名前がUnknownでも、これがあれば候補として拾う。
+        private val TARGET_SERVICE_SHORT_UUIDS = setOf(
+            "FFF0", "FFE0", "FFE5", "FFD5", "FFF5", "18F0", "AE00"
+        )
 
         private val TARGET_KEYWORDS = listOf(
             "led lamp", "ledlamp", "ledcar", "led dmx", "leddmx", "atw-pdl", "elk-", "elk~",
@@ -115,6 +128,25 @@ class BleManager(private val context: Context) {
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
     private val stopTimedScan = Runnable { stopScan() }
+
+    // 検索中、一定時間見えなくなった未接続デバイスを一覧から外す
+    private val pruneStaleResults = object : Runnable {
+        override fun run() {
+            if (!_isScanning.value) return
+            val cutoff = System.currentTimeMillis() - STALE_AFTER_MS
+            var changed = false
+            scannedMap.values.toList().forEach { device ->
+                val connected = deviceInfoMap.containsKey(device.address) ||
+                    connectedGatts.containsKey(device.address)
+                if (!connected && device.lastSeenMs in 1 until cutoff) {
+                    scannedMap.remove(device.address)
+                    changed = true
+                }
+            }
+            if (changed) publishScannedDevices()
+            mainHandler.postDelayed(this, PRUNE_INTERVAL_MS)
+        }
+    }
     private val _scanStatus = MutableStateFlow("ライトの電源を入れ、専用アプリの接続を切ってください")
     val scanStatus = _scanStatus.asStateFlow()
 
@@ -132,6 +164,7 @@ class BleManager(private val context: Context) {
         override fun onScanFailed(errorCode: Int) {
             _isScanning.value = false
             mainHandler.removeCallbacks(stopTimedScan)
+            mainHandler.removeCallbacks(pruneStaleResults)
             _scanStatus.value = "検索失敗 ($errorCode) ・少し待って再試行してください"
             appendLog("SCAN", "スキャン失敗 (errorCode=$errorCode)")
         }
@@ -153,7 +186,14 @@ class BleManager(private val context: Context) {
         }
         val displayName = rawName?.takeIf { it.isNotBlank() } ?: "Unknown"
         val lowerName = displayName.lowercase(Locale.ROOT)
-        val isTarget = TARGET_KEYWORDS.any { lowerName.contains(it) }
+        val nameIsTarget = TARGET_KEYWORDS.any { lowerName.contains(it) }
+
+        val advertisedServices = result.scanRecord?.serviceUuids
+            ?.map { it.uuid.toString() }
+            .orEmpty()
+        val serviceIsTarget = advertisedServices.any { uuid ->
+            shortUuidLabel(uuid).removePrefix("0x") in TARGET_SERVICE_SHORT_UUIDS
+        }
 
         val existing = scannedMap[address]
         val finalName = if (displayName == "Unknown" && existing != null && existing.name != "Unknown") {
@@ -161,12 +201,17 @@ class BleManager(private val context: Context) {
         } else {
             displayName
         }
+        val mergedServices = (existing?.serviceUuids.orEmpty() + advertisedServices)
+            .distinct()
 
         scannedMap[address] = ScannedDevice(
             address = address,
             name = finalName,
             rssi = result.rssi,
-            isTargetCandidate = isTarget || (existing?.isTargetCandidate == true)
+            isTargetCandidate = nameIsTarget || serviceIsTarget ||
+                (existing?.isTargetCandidate == true),
+            serviceUuids = mergedServices,
+            lastSeenMs = System.currentTimeMillis()
         )
         publishScannedDevices()
     }
@@ -180,16 +225,22 @@ class BleManager(private val context: Context) {
         publishScannedDevices()
     }
 
+    /**
+     * 一覧のリセット。検索中でも押せるよう、先に検索を止めてから
+     * 未接続の検出結果を全部消す。接続中の機器だけ残す。
+     */
     fun clearScanResults() {
-        if (_isScanning.value) return
+        if (_isScanning.value) stopScan()
         discardUnconnectedResults()
         _scanStatus.value = if (scannedMap.isEmpty()) "一覧を消去しました"
             else "接続中の機器を残して一覧を消去しました"
+        appendLog("SCAN", "検出結果の一覧を消去しました（残り ${scannedMap.size}件）")
     }
 
     private fun publishScannedDevices() {
         val sorted = scannedMap.values.sortedWith(
             compareByDescending<ScannedDevice> { it.isTargetCandidate }
+                .thenBy { it.isUnknown }
                 .thenByDescending { it.rssi }
         )
         _scannedDevices.value = sorted
@@ -261,7 +312,9 @@ class BleManager(private val context: Context) {
             scanner.startScan(null, settings, scanCallback)
             _isScanning.value = true
             _scanStatus.value = "検索中 ・20秒で自動停止します"
-            mainHandler.postDelayed(stopTimedScan, 20_000L)
+            mainHandler.postDelayed(stopTimedScan, SCAN_DURATION_MS)
+            mainHandler.removeCallbacks(pruneStaleResults)
+            mainHandler.postDelayed(pruneStaleResults, PRUNE_INTERVAL_MS)
             appendLog("SCAN", "BLEスキャンを開始しました")
         } catch (e: SecurityException) {
             _isScanning.value = false
@@ -278,6 +331,7 @@ class BleManager(private val context: Context) {
     fun stopScan() {
         if (!_isScanning.value) return
         mainHandler.removeCallbacks(stopTimedScan)
+        mainHandler.removeCallbacks(pruneStaleResults)
         try {
             val scanner = bluetoothAdapter?.bluetoothLeScanner
             if (hasScanPermission()) {

@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -269,6 +270,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                         }
                     },
                     onStopScan = { bleManager.stopScan() },
+                    onClearScanResults = { bleManager.clearScanResults() },
                     onConnect = { address -> bleManager.connect(address) },
                     onDisconnect = { address -> bleManager.disconnect(address) },
                     onDisconnectAll = { bleManager.disconnectAll() }
@@ -340,10 +342,19 @@ private fun ScanConnectTab(
     connectedAddresses: Set<String>,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
+    onClearScanResults: () -> Unit,
     onConnect: (String) -> Unit,
     onDisconnect: (String) -> Unit,
     onDisconnectAll: () -> Unit
 ) {
+    // Unknownは数が多くて一覧が埋まるので、初期状態では隠す。
+    // ただしLED候補・接続中のものはUnknownでも表示する。
+    var showUnknown by remember { mutableStateOf(false) }
+    val visibleDevices = scannedDevices.filter { device ->
+        showUnknown || !device.isUnknown || device.isTargetCandidate ||
+            connectedAddresses.contains(device.address)
+    }
+    val hiddenUnknownCount = scannedDevices.size - visibleDevices.size
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -366,6 +377,13 @@ private fun ScanConnectTab(
             }
 
             OutlinedButton(
+                onClick = onClearScanResults,
+                enabled = scannedDevices.isNotEmpty() || isScanning
+            ) {
+                Text("一覧消去")
+            }
+
+            OutlinedButton(
                 onClick = onDisconnectAll,
                 enabled = connectedAddresses.isNotEmpty()
             ) {
@@ -375,17 +393,35 @@ private fun ScanConnectTab(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = "検出 ${scannedDevices.size}件  /  名前の候補 ${scannedDevices.count { it.isTargetCandidate }}件  ・候補優先",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "検出 ${scannedDevices.size}件  /  LED候補 ${scannedDevices.count { it.isTargetCandidate }}件" +
+                    if (hiddenUnknownCount > 0) "  /  Unknown ${hiddenUnknownCount}件を非表示" else "",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "Unknownも表示",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Switch(
+                checked = showUnknown,
+                onCheckedChange = { showUnknown = it }
+            )
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(8.dp))
-        if (scannedDevices.isEmpty()) {
+        if (visibleDevices.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -393,7 +429,12 @@ private fun ScanConnectTab(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isScanning) "周囲の機器を探しています…" else "「BLEスキャン開始」を押してください",
+                    text = when {
+                        isScanning -> "周囲の機器を探しています…"
+                        scannedDevices.isNotEmpty() ->
+                            "名前のある機器・LED候補は見つかりませんでした。\nUnknown ${hiddenUnknownCount}件は「Unknownも表示」で見られます"
+                        else -> "「BLEスキャン開始」を押してください"
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -403,7 +444,7 @@ private fun ScanConnectTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
-                items(scannedDevices, key = { it.address }) { device ->
+                items(visibleDevices, key = { it.address }) { device ->
                     val isConnected = connectedAddresses.contains(device.address)
                     val canConnectMore = connectedAddresses.size < BleManager.MAX_CONNECTIONS
 
@@ -440,7 +481,11 @@ private fun ScanConnectTab(
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
-                                                text = if (device.name.startsWith("ATW-PDL", true)) "上段候補" else "候補",
+                                                text = when {
+                                                    device.name.startsWith("ATW-PDL", true) -> "上段候補"
+                                                    device.isUnknown -> "LED候補"
+                                                    else -> "候補"
+                                                },
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 fontSize = 10.sp,
                                                 color = MaterialTheme.colorScheme.primary
@@ -455,6 +500,17 @@ private fun ScanConnectTab(
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (device.serviceUuids.isNotEmpty()) {
+                                    Text(
+                                        text = "Service: " + device.serviceUuids
+                                            .joinToString(", ") { shortServiceLabel(it) },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.width(8.dp))
@@ -877,5 +933,15 @@ private fun HciParserTab(
                 )
             }
         }
+    }
+}
+
+/** 0000fff0-0000-1000-8000-00805f9b34fb のような標準UUIDを 0xFFF0 と短く表示する */
+private fun shortServiceLabel(uuid: String): String {
+    val lower = uuid.lowercase()
+    return if (lower.startsWith("0000") && lower.endsWith("-0000-1000-8000-00805f9b34fb")) {
+        "0x" + lower.substring(4, 8).uppercase()
+    } else {
+        uuid.take(8).uppercase()
     }
 }
