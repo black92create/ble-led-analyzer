@@ -12,13 +12,13 @@ android {
         applicationId = "com.example.bleledanalyzer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".trial13"
+            applicationIdSuffix = ".trial14"
         }
         release {
             isMinifyEnabled = false

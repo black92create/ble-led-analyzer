@@ -112,6 +112,8 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var hexInput by remember { mutableStateOf("") }
+    // 書込方式: 0=自動, 1=WRITE_TYPE_NO_RESPONSE, 2=WRITE_TYPE_DEFAULT
+    var writeTypeMode by remember { mutableIntStateOf(0) }
     var selectedDeviceAddress by remember { mutableStateOf<String?>(null) }
     var selectedCharKey by remember { mutableStateOf<String?>(null) }
     var hciResult by remember { mutableStateOf<HciParseResult?>(null) }
@@ -195,7 +197,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                 ) {
                     Column {
                         Text(
-                            text = "BLE LED Analyzer 1.1",
+                            text = "BLE LED Analyzer 1.4",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -282,6 +284,7 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                     selectedDeviceAddress = selectedDeviceAddress,
                     selectedCharKey = selectedCharKey,
                     hexInput = hexInput,
+                    writeTypeMode = writeTypeMode,
                     logs = logs,
                     onSelectDevice = { address ->
                         selectedDeviceAddress = address
@@ -289,13 +292,17 @@ private fun BleLedAnalyzerApp(bleManager: BleManager) {
                     },
                     onSelectChar = { key -> selectedCharKey = key },
                     onHexInputChange = { hexInput = it },
+                    onWriteTypeModeChange = { writeTypeMode = it },
                     onSendSelected = {
                         val addr = selectedDeviceAddress
                         val key = selectedCharKey
                         if (addr != null && key != null) {
                             val parts = key.split("|")
                             if (parts.size == 2) {
-                                bleManager.writeHex(addr, parts[0], parts[1], hexInput)
+                                bleManager.writeHex(
+                                    addr, parts[0], parts[1], hexInput,
+                                    preferredWriteType = if (writeTypeMode == 0) null else writeTypeMode
+                                )
                             }
                         } else {
                             bleManager.appendLog("ERR", "送信先デバイスとCharacteristicを選択してください")
@@ -542,10 +549,12 @@ private fun GattSendTab(
     selectedDeviceAddress: String?,
     selectedCharKey: String?,
     hexInput: String,
+    writeTypeMode: Int,
     logs: List<LogEntry>,
     onSelectDevice: (String) -> Unit,
     onSelectChar: (String) -> Unit,
     onHexInputChange: (String) -> Unit,
+    onWriteTypeModeChange: (Int) -> Unit,
     onSendSelected: () -> Unit,
     onClearLogs: () -> Unit
 ) {
@@ -558,7 +567,7 @@ private fun GattSendTab(
             title = { Text("この機器に送信しますか？") },
             text = {
                 LazyColumn {
-                    item { Text("${activeDevice.name}\n${activeDevice.address}\n\nService\n${destination.serviceUuid}\nCharacteristic\n${destination.charUuid}\n\nHex\n$hexInput") }
+                    item { Text("${activeDevice.name}\n${activeDevice.address}\n\nService\n${destination.serviceUuid}\nCharacteristic\n${destination.charUuid}\n\n書込方式: " + when (writeTypeMode) { 1 -> "応答なし (NO_RSP)"; 2 -> "応答あり (WRITE)"; else -> "自動" } + "\n\nHex\n$hexInput") }
                 }
             },
             confirmButton = { TextButton(onClick = { confirming = false; onSendSelected() }) { Text("送信") } },
@@ -589,6 +598,78 @@ private fun GattSendTab(
         )
 
         Spacer(modifier = Modifier.height(8.dp))
+
+        // 書込方式セレクタ（切り分け用）
+        Text(
+            text = "書込方式",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(0 to "自動", 1 to "応答なし", 2 to "応答あり").forEach { (mode, label) ->
+                if (writeTypeMode == mode) {
+                    Button(
+                        onClick = { onWriteTypeModeChange(mode) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text(label, maxLines = 1) }
+                } else {
+                    OutlinedButton(
+                        onClick = { onWriteTypeModeChange(mode) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text(label, maxLines = 1) }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // プリセット（Hex欄に入れるだけ。自動送信しない）
+        val presetGroups = listOf(
+            "ELK形式" to listOf(
+                "白" to "7E 00 05 03 FF FF FF 00 EF",
+                "青" to "7E 00 05 03 00 00 FF 00 EF",
+                "赤" to "7E 00 05 03 FF 00 00 00 EF",
+                "OFF" to "7E 00 04 00 00 00 FF 00 EF",
+                "ON" to "7E 00 04 F0 00 01 FF 00 EF"
+            ),
+            "LED LAMP形式" to listOf(
+                "白" to "7E FF 05 03 FF FF FF FF EF",
+                "青" to "7E FF 05 03 00 00 FF FF EF",
+                "赤" to "7E FF 05 03 FF 00 00 FF EF",
+                "OFF" to "7E FF 04 00 FF FF FF FF EF",
+                "ON" to "7E FF 04 01 FF FF FF FF EF"
+            )
+        )
+        presetGroups.forEach { (groupLabel, presets) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = groupLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(72.dp)
+                )
+                presets.forEach { (label, hex) ->
+                    OutlinedButton(
+                        onClick = { onHexInputChange(hex) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                    ) { Text(label, maxLines = 1, fontSize = 12.sp) }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),

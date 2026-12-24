@@ -93,6 +93,9 @@ class BleManager(private val context: Context) {
             "led lamp", "ledlamp", "ledcar", "led dmx", "leddmx", "atw-pdl", "elk-", "elk~",
             "colourful led",
             "colorful led",
+            "colourful",
+            "colorful",
+            "dmx",
             "lotus lantern",
             "胖灯莱",
             "氛围灯"
@@ -550,7 +553,13 @@ class BleManager(private val context: Context) {
         }
     }
 
-    fun writeHex(address: String, serviceUuidStr: String, charUuidStr: String, hexInput: String): Boolean {
+    fun writeHex(
+        address: String,
+        serviceUuidStr: String,
+        charUuidStr: String,
+        hexInput: String,
+        preferredWriteType: Int? = null
+    ): Boolean {
         val payload = parseHexString(hexInput)
         if (payload == null || payload.isEmpty()) {
             appendLog("ERR", "不正なHex文字列です: \"$hexInput\"")
@@ -574,7 +583,7 @@ class BleManager(private val context: Context) {
         }
 
         val queue = writeQueues.getOrPut(address) { LinkedBlockingQueue() }
-        queue.offer(WriteRequest(serviceUuid, charUuid, payload))
+        queue.offer(WriteRequest(serviceUuid, charUuid, payload, preferredWriteType))
         appendLog("QUEUE", "$address [${shortUuidLabel(charUuidStr)}] キュー追加: ${bytesToHex(payload)}")
         processNextWrite(address)
         return true
