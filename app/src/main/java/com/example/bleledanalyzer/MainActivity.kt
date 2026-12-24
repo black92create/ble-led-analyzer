@@ -1,887 +1,725 @@
-package com.example.bleledanalyzer
+package com.example.bleledcontroller
 
+import android.Manifest
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlin.math.*
+
+private val CockpitBg = Color(0xFF0A0B0E)
+private val CockpitCard = Color(0xFF14161C)
+private val CockpitCardAlt = Color(0xFF1C1F27)
+private val CockpitBorder = Color(0xFF282C36)
+private val AccentGold = Color(0xFFE5C491)
+private val TextPrimary = Color(0xFFF3F6FA)
+private val TextMuted = Color(0xFF8A92A2)
 
 class MainActivity : ComponentActivity() {
-
-    private lateinit var bleManager: BleManager
+    private lateinit var manager: LedBleManager
+    private lateinit var prefs: LedPrefs
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        bleManager = BleManager(applicationContext)
+        prefs = LedPrefs(this)
+        manager = LedBleManager(this, prefs)
 
         setContent {
-            BleLedAnalyzerTheme {
-                BleLedAnalyzerApp(bleManager = bleManager)
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    background = CockpitBg,
+                    surface = CockpitBg,
+                    onBackground = TextPrimary,
+                    onSurface = TextPrimary
+                )
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = CockpitBg
+                ) {
+                    ControllerScreen(manager, prefs)
+                }
             }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        bleManager.cleanup()
+        manager.release()
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BleLedAnalyzerTheme(content: @Composable () -> Unit) {
-    val colorScheme = darkColorScheme(
-        primary = Color(0xFF4FC3F7),
-        onPrimary = Color(0xFF00202E),
-        secondary = Color(0xFF81C784),
-        onSecondary = Color(0xFF062109),
-        background = Color(0xFF101318),
-        onBackground = Color(0xFFE6EAF0),
-        surface = Color(0xFF181C24),
-        onSurface = Color(0xFFE6EAF0),
-        surfaceVariant = Color(0xFF232934),
-        onSurfaceVariant = Color(0xFFB3BCC9),
-        error = Color(0xFFEF5350)
-    )
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
-}
+private fun ControllerScreen(manager: LedBleManager, prefs: LedPrefs) {
+    val statuses by manager.statuses.collectAsState()
 
-@Composable
-private fun BleLedAnalyzerApp(bleManager: BleManager) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    var activeTab by remember { mutableIntStateOf(0) }
+    var selectedZone by remember { mutableStateOf("angel_eye") }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var hexInput by remember { mutableStateOf("") }
-    // 書込方式: 0=自動, 1=WRITE_TYPE_NO_RESPONSE, 2=WRITE_TYPE_DEFAULT
-    var writeTypeMode by remember { mutableIntStateOf(0) }
-    var selectedDeviceAddress by remember { mutableStateOf<String?>(null) }
-    var selectedCharKey by remember { mutableStateOf<String?>(null) }
-    var hciResult by remember { mutableStateOf<HciParseResult?>(null) }
-    var isParsingHci by remember { mutableStateOf(false) }
+    val zoneSaved = remember(selectedZone) { prefs.loadZone(selectedZone) }
+    var r by remember(selectedZone) { mutableIntStateOf(zoneSaved.r) }
+    var g by remember(selectedZone) { mutableIntStateOf(zoneSaved.g) }
+    var b by remember(selectedZone) { mutableIntStateOf(zoneSaved.b) }
+    var brightness by remember(selectedZone) { mutableFloatStateOf(zoneSaved.brightness.toFloat()) }
 
-    val isScanning by bleManager.isScanning.collectAsState()
-    val scannedDevices by bleManager.scannedDevices.collectAsState()
-    val connectedDevices by bleManager.connectedDevices.collectAsState()
-    val logs by bleManager.logs.collectAsState()
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val denied = results.filterValues { !it }.keys
-        if (denied.isEmpty()) {
-            bleManager.appendLog("PERM", "Bluetooth関連権限が許可されました")
-        } else {
-            bleManager.appendLog("PERM", "未許可の権限: ${denied.joinToString(", ")}")
-        }
+    var customColors by remember { mutableStateOf(prefs.loadCustomColors()) }
+    val slotBrightness = remember {
+        mutableStateListOf(
+            prefs.loadSlotBrightness(0, zoneSaved.brightness).toFloat(),
+            prefs.loadSlotBrightness(1, zoneSaved.brightness).toFloat(),
+            prefs.loadSlotBrightness(2, zoneSaved.brightness).toFloat(),
+            prefs.loadSlotBrightness(3, zoneSaved.brightness).toFloat(),
+            prefs.loadSlotBrightness(4, zoneSaved.brightness).toFloat()
+        )
     }
 
-    val openDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            isParsingHci = true
-            scope.launch {
-                val parsed = withContext(Dispatchers.IO) {
-                    HciLogParser.parseUri(context, uri)
-                }
-                hciResult = parsed
-                isParsingHci = false
-                if (parsed.error != null) {
-                    bleManager.appendLog("HCI", "解析失敗: ${parsed.error}")
-                } else {
-                    bleManager.appendLog(
-                        "HCI",
-                        "抽出完了: ${parsed.commands.size}件 (${parsed.sourceName})"
-                    )
-                }
-            }
-        }
+    var showColorDialog by remember { mutableStateOf(false) }
+    var saveTargetSlot by remember { mutableIntStateOf(0) }
+    var selectedSlotIndex by remember { mutableStateOf<Int?>(null) }
+
+    val activeColor = Color(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+    val connectedCount = statuses.values.count { it == ConnState.CONNECTED }
+    val totalCount = LedDeviceSpec.TARGETS.size
+
+    val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        if (granted.values.all { it }) manager.startAutoConnect()
     }
 
     LaunchedEffect(Unit) {
-        if (!bleManager.hasScanPermission() || !bleManager.hasConnectPermission()) {
-            permissionLauncher.launch(bleManager.requiredPermissions())
-        }
+        launcher.launch(perms)
     }
 
-    LaunchedEffect(connectedDevices) {
-        if (selectedDeviceAddress != null && connectedDevices.none { it.address == selectedDeviceAddress }) {
-            selectedDeviceAddress = connectedDevices.firstOrNull()?.address
-            selectedCharKey = null
-        } else if (selectedDeviceAddress == null && connectedDevices.isNotEmpty()) {
-            selectedDeviceAddress = connectedDevices.first().address
-        }
-        val activeDevice = connectedDevices.find { it.address == selectedDeviceAddress }
-        if (activeDevice?.characteristics?.none { it.isWritable && it.key == selectedCharKey } != false) {
-            selectedCharKey = null
-        }
-    }
+    val headlightZones = listOf(
+        Triple("angel_eye", "イカリング", "Angel Eyes"),
+        Triple("eyeline", "アイライン", "Eyeline LED"),
+        Triple("all", "一括（全体）", "All Lights")
+    )
+    val interiorZones = listOf(
+        Triple("interior", "車内照明", "Ambient / Starlight"),
+        Triple("all", "一括（全体）", "All Lights")
+    )
+    val currentZones = if (activeTab == 0) headlightZones else interiorZones
 
-    val tabTitles = listOf("スキャン/接続", "GATT/送信", "HCIログ解析")
-    val tabBadges = listOf("BLE", "TX", "HCI")
+    val zoneLabelsJa = mapOf(
+        "all" to "一括",
+        "eyeline" to "アイライン",
+        "angel_eye" to "イカリング",
+        "interior" to "車内照明"
+    )
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .padding(top = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "BLE LED Analyzer 1.5",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = tabTitles[selectedTab],
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = "接続 ${connectedDevices.size}/${BleManager.MAX_CONNECTIONS}",
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (connectedDevices.isNotEmpty()) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                tabTitles.forEachIndexed { index, title ->
-                    NavigationBarItem(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        icon = {
-                            Text(
-                                text = tabBadges[index],
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 11.sp
-                            )
-                        }
+    val presets = listOf(
+        "ホワイト" to Triple(255, 255, 255),
+        "アンバー" to Triple(255, 165, 0),
+        "レッド" to Triple(255, 0, 0),
+        "パープル" to Triple(180, 0, 255),
+        "ブルー" to Triple(40, 120, 255),
+        "アイスブルー" to Triple(0, 210, 255)
+    )
+
+    if (showColorDialog) {
+        val initSlotBright = slotBrightness.getOrElse(saveTargetSlot) { brightness }
+        var dr by remember(saveTargetSlot) { mutableIntStateOf(r) }
+        var dg by remember(saveTargetSlot) { mutableIntStateOf(g) }
+        var db by remember(saveTargetSlot) { mutableIntStateOf(b) }
+        var dBright by remember(saveTargetSlot) { mutableFloatStateOf(initSlotBright) }
+
+        AlertDialog(
+            onDismissRequest = { showColorDialog = false },
+            containerColor = CockpitCard,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "カスタムカラー作成（スロット ${saveTargetSlot + 1}）",
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                }
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            when (selectedTab) {
-                0 -> ScanConnectTab(
-                    isScanning = isScanning,
-                    status = bleManager.scanStatus.collectAsState().value,
-                    scannedDevices = scannedDevices,
-                    connectedAddresses = connectedDevices.map { it.address }.toSet(),
-                    onStartScan = {
-                        if (!bleManager.hasScanPermission() || !bleManager.hasConnectPermission()) {
-                            permissionLauncher.launch(bleManager.requiredPermissions())
-                        } else {
-                            bleManager.startScan()
-                        }
-                    },
-                    onStopScan = { bleManager.stopScan() },
-                    onClearScanResults = { bleManager.clearScanResults() },
-                    onConnect = { address -> bleManager.connect(address) },
-                    onDisconnect = { address -> bleManager.disconnect(address) },
-                    onDisconnectAll = { bleManager.disconnectAll() }
-                )
-
-                1 -> GattSendTab(
-                    bleManager = bleManager,
-                    connectedDevices = connectedDevices,
-                    selectedDeviceAddress = selectedDeviceAddress,
-                    selectedCharKey = selectedCharKey,
-                    hexInput = hexInput,
-                    writeTypeMode = writeTypeMode,
-                    logs = logs,
-                    onSelectDevice = { address ->
-                        selectedDeviceAddress = address
-                        selectedCharKey = null
-                    },
-                    onSelectChar = { key -> selectedCharKey = key },
-                    onHexInputChange = { hexInput = it },
-                    onWriteTypeModeChange = { writeTypeMode = it },
-                    onSendSelected = {
-                        val addr = selectedDeviceAddress
-                        val key = selectedCharKey
-                        if (addr != null && key != null) {
-                            val parts = key.split("|")
-                            if (parts.size == 2) {
-                                bleManager.writeHex(
-                                    addr, parts[0], parts[1], hexInput,
-                                    preferredWriteType = if (writeTypeMode == 0) null else writeTypeMode
-                                )
-                            }
-                        } else {
-                            bleManager.appendLog("ERR", "送信先デバイスとCharacteristicを選択してください")
-                        }
-                    },
-                    onClearLogs = { bleManager.clearLogs() }
-                )
-
-                2 -> HciParserTab(
-                    result = hciResult,
-                    isParsing = isParsingHci,
-                    onPickFile = {
-                        openDocLauncher.launch(
-                            arrayOf(
-                                "application/zip",
-                                "application/x-zip-compressed",
-                                "application/octet-stream",
-                                "*/*"
-                            )
-                        )
-                    },
-                    onSelectCommand = { cmd ->
-                        if (cmd.payloadHex.isNotBlank()) {
-                            hexInput = cmd.payloadHex
-                            selectedCharKey = null
-                            bleManager.appendLog(
-                                "HCI",
-                                "タブ2へセット: ${cmd.handleHex} -> ${cmd.payloadHex}"
-                            )
-                            selectedTab = 1
-                        }
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ScanConnectTab(
-    isScanning: Boolean,
-    status: String,
-    scannedDevices: List<ScannedDevice>,
-    connectedAddresses: Set<String>,
-    onStartScan: () -> Unit,
-    onStopScan: () -> Unit,
-    onClearScanResults: () -> Unit,
-    onConnect: (String) -> Unit,
-    onDisconnect: (String) -> Unit,
-    onDisconnectAll: () -> Unit
-) {
-    // Unknownは数が多くて一覧が埋まるので、初期状態では隠す。
-    // ただしLED候補・接続中のものはUnknownでも表示する。
-    var showUnknown by remember { mutableStateOf(false) }
-    val visibleDevices = scannedDevices.filter { device ->
-        showUnknown || !device.isUnknown || device.isTargetCandidate ||
-            connectedAddresses.contains(device.address)
-    }
-    val hiddenUnknownCount = scannedDevices.size - visibleDevices.size
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = { if (isScanning) onStopScan() else onStartScan() },
-                modifier = Modifier.weight(1f),
-                colors = if (isScanning) {
-                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                } else {
-                    ButtonDefaults.buttonColors()
-                }
-            ) {
-                Text(if (isScanning) "スキャン停止" else "BLEスキャン開始")
-            }
-
-            OutlinedButton(
-                onClick = onClearScanResults,
-                enabled = scannedDevices.isNotEmpty() || isScanning
-            ) {
-                Text("一覧消去")
-            }
-
-            OutlinedButton(
-                onClick = onDisconnectAll,
-                enabled = connectedAddresses.isNotEmpty()
-            ) {
-                Text("全切断")
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "検出 ${scannedDevices.size}件  /  LED候補 ${scannedDevices.count { it.isTargetCandidate }}件" +
-                    if (hiddenUnknownCount > 0) "  /  Unknown ${hiddenUnknownCount}件を非表示" else "",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "Unknownも表示",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Switch(
-                checked = showUnknown,
-                onCheckedChange = { showUnknown = it }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(8.dp))
-        if (visibleDevices.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = when {
-                        isScanning -> "周囲の機器を探しています…"
-                        scannedDevices.isNotEmpty() ->
-                            "名前のある機器・LED候補は見つかりませんでした。\nUnknown ${hiddenUnknownCount}件は「Unknownも表示」で見られます"
-                        else -> "「BLEスキャン開始」を押してください"
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 8.dp)
-            ) {
-                items(visibleDevices, key = { it.address }) { device ->
-                    val isConnected = connectedAddresses.contains(device.address)
-                    val canConnectMore = connectedAddresses.size < BleManager.MAX_CONNECTIONS
-
-                    Card(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isConnected) {
-                                Color(0xFF1A2D24)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            }
-                        )
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = device.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                        (0 until 5).forEach { idx ->
+                            val isSelected = saveTargetSlot == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) AccentGold.copy(alpha = 0.25f) else CockpitCardAlt)
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) AccentGold else CockpitBorder,
+                                        shape = RoundedCornerShape(8.dp)
                                     )
-                                    if (device.isTargetCandidate) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                            shape = RoundedCornerShape(4.dp)
-                                        ) {
-                                            Text(
-                                                text = when {
-                                                    device.name.startsWith("ATW-PDL", true) -> "上段候補"
-                                                    device.isUnknown -> "LED候補"
-                                                    else -> "候補"
-                                                },
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
+                                    .clickable { saveTargetSlot = idx }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = "${device.address}  |  RSSI: ${device.rssi} dBm",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    "${idx + 1}",
+                                    color = if (isSelected) TextPrimary else TextMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                if (device.serviceUuids.isNotEmpty()) {
-                                    Text(
-                                        text = "Service: " + device.serviceUuids
-                                            .joinToString(", ") { shortServiceLabel(it) },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            if (isConnected) {
-                                OutlinedButton(onClick = { onDisconnect(device.address) }) {
-                                    Text("切断")
-                                }
-                            } else {
-                                Button(
-                                    onClick = { onConnect(device.address) },
-                                    enabled = canConnectMore
-                                ) {
-                                    Text("接続")
-                                }
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GattSendTab(
-    bleManager: BleManager,
-    connectedDevices: List<ConnectedDeviceInfo>,
-    selectedDeviceAddress: String?,
-    selectedCharKey: String?,
-    hexInput: String,
-    writeTypeMode: Int,
-    logs: List<LogEntry>,
-    onSelectDevice: (String) -> Unit,
-    onSelectChar: (String) -> Unit,
-    onHexInputChange: (String) -> Unit,
-    onWriteTypeModeChange: (Int) -> Unit,
-    onSendSelected: () -> Unit,
-    onClearLogs: () -> Unit
-) {
-    val activeDevice = connectedDevices.find { it.address == selectedDeviceAddress }
-    val destination = activeDevice?.characteristics?.singleOrNull { it.key == selectedCharKey && it.isWritable }
-    var confirming by remember(activeDevice?.address, destination, hexInput) { mutableStateOf(false) }
-    if (confirming && activeDevice != null && destination != null) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text("この機器に送信しますか？") },
-            text = {
-                LazyColumn {
-                    item { Text("${activeDevice.name}\n${activeDevice.address}\n\nService\n${destination.serviceUuid}\nCharacteristic\n${destination.charUuid}\n\n書込方式: " + when (writeTypeMode) { 1 -> "応答なし (NO_RSP)"; 2 -> "応答あり (WRITE)"; else -> "自動" } + "\n\nHex\n$hexInput") }
                 }
             },
-            confirmButton = { TextButton(onClick = { confirming = false; onSendSelected() }) { Text("送信") } },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("キャンセル") } }
-        )
-    }
-
-    val logListState = rememberLazyListState()
-
-    LaunchedEffect(logs.size) {
-        if (logs.isNotEmpty()) {
-            logListState.animateScrollToItem(logs.size - 1)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp)
-    ) {
-        OutlinedTextField(
-            value = hexInput,
-            onValueChange = onHexInputChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("送信Hexコマンド（例: 7E 00 04 F0 00 01 FF 00 EF）") },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // 書込方式セレクタ（切り分け用）
-        Text(
-            text = "書込方式",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(0 to "自動", 1 to "応答なし", 2 to "応答あり").forEach { (mode, label) ->
-                if (writeTypeMode == mode) {
-                    Button(
-                        onClick = { onWriteTypeModeChange(mode) },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
-                    ) { Text(label, maxLines = 1) }
-                } else {
-                    OutlinedButton(
-                        onClick = { onWriteTypeModeChange(mode) },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
-                    ) { Text(label, maxLines = 1) }
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ColorWheelPicker(
+                        r = dr, g = dg, b = db,
+                        modifier = Modifier.size(210.dp),
+                        onColorChanged = { nr, ng, nb -> dr = nr; dg = ng; db = nb },
+                        onColorCommit = { nr, ng, nb -> dr = nr; dg = ng; db = nb }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        RgbBadge("R", dr, Color(0xFFE53935))
+                        RgbBadge("G", dg, Color(0xFF43A047))
+                        RgbBadge("B", db, Color(0xFF1E88E5))
+                    }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text("明るさ: ${dBright.toInt()}%", color = TextPrimary, fontSize = 12.sp)
+                        Slider(
+                            value = dBright,
+                            onValueChange = { dBright = it },
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color(dr, dg, db),
+                                activeTrackColor = Color(dr, dg, db),
+                                inactiveTrackColor = CockpitBorder
+                            )
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        r = dr; g = dg; b = db; brightness = dBright
+                        if (saveTargetSlot in slotBrightness.indices) {
+                            slotBrightness[saveTargetSlot] = dBright
+                        }
+                        selectedSlotIndex = saveTargetSlot
+                        prefs.saveCustomColor(saveTargetSlot, dr, dg, db)
+                        prefs.saveSlotBrightness(saveTargetSlot, dBright.toInt())
+                        prefs.saveZone(selectedZone, dr, dg, db, dBright.toInt())
+                        customColors = prefs.loadCustomColors()
+                        manager.setZoneColor(selectedZone, dr, dg, db, dBright.toInt())
+                        showColorDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentGold,
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Text("保存して適用", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showColorDialog = false }) {
+                    Text("キャンセル", color = TextMuted)
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // プリセット（Hex欄に入れるだけ。自動送信しない）
-        val presetGroups = listOf(
-            "ELK形式" to listOf(
-                "白" to "7E 00 05 03 FF FF FF 00 EF",
-                "青" to "7E 00 05 03 00 00 FF 00 EF",
-                "赤" to "7E 00 05 03 FF 00 00 00 EF",
-                "OFF" to "7E 00 04 00 00 00 FF 00 EF",
-                "ON" to "7E 00 04 F0 00 01 FF 00 EF"
-            ),
-            "LED LAMP形式" to listOf(
-                "白" to "7E FF 05 03 FF FF FF FF EF",
-                "青" to "7E FF 05 03 00 00 FF FF EF",
-                "赤" to "7E FF 05 03 FF 00 00 FF EF",
-                "OFF" to "7E FF 04 00 FF FF FF FF EF",
-                "ON" to "7E FF 04 01 FF FF FF FF EF"
-            )
         )
-        presetGroups.forEach { (groupLabel, presets) ->
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CockpitBg)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = groupLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.width(72.dp)
+                    text = "E92 LIGHT",
+                    color = TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp
                 )
-                presets.forEach { (label, hex) ->
-                    OutlinedButton(
-                        onClick = { onHexInputChange(hex) },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
-                    ) { Text(label, maxLines = 1, fontSize = 12.sp) }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(CockpitCard)
+                        .border(1.dp, CockpitBorder, RoundedCornerShape(50))
+                        .clickable { manager.startAutoConnect() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (connectedCount > 0) Color(0xFF2EE67D) else Color(0xFF6B7280))
+                    )
+                    Text(
+                        text = "$connectedCount/$totalCount 接続・再探索",
+                        color = TextPrimary,
+                        fontSize = 11.sp
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(4.dp))
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = { confirming = true },
-                modifier = Modifier.weight(1f),
-                enabled = destination != null && hexInput.isNotBlank()
-            ) {
-                Text("送信先を確認", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Text(
-            text = "接続中デバイス / 書込可能Characteristic",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        if (connectedDevices.isEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Text(
-                    text = "接続中のデバイスがありません。「スキャン/接続」タブから接続してください。",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
+        item {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.45f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CockpitCard)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(connectedDevices, key = { it.address }) { dev ->
-                    val isSelected = dev.address == selectedDeviceAddress
-                    val writableChars = dev.characteristics.filter { it.isWritable }
-
-                    Card(
+                listOf("ヘッドライト", "車内照明").forEachIndexed { idx, label ->
+                    val isSelected = activeTab == idx
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectDevice(dev.address) },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isSelected) {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.surface
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (isSelected) AccentGold else Color.Transparent)
+                            .clickable {
+                                activeTab = idx
+                                selectedZone = if (idx == 0) "angel_eye" else "interior"
                             }
-                        )
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${dev.name} (${dev.address})",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = dev.stateText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-
-                            if (isSelected && writableChars.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                writableChars.forEach { ch ->
-                                    val chSelected = ch.key == selectedCharKey
-                                    val modeLabel = buildString {
-                                        if (ch.supportsWrite) append("W ")
-                                        if (ch.supportsWriteNoResponse) append("NR")
-                                    }.trim()
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 2.dp)
-                                            .clickable { onSelectChar(ch.key) },
-                                        color = if (chSelected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                        } else {
-                                            MaterialTheme.colorScheme.background
-                                        },
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "SVC: ${bleManager.shortUuidLabel(ch.serviceUuid)}",
-                                                    fontSize = 10.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = "CHR: ${ch.charUuid}",
-                                                    fontSize = 11.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    color = if (chSelected) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurface
-                                                    },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "[$modeLabel]",
-                                                fontSize = 10.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.secondary
-                                            )
-                                        }
-                                    }
-                                }
-                            } else if (isSelected && dev.servicesDiscovered && writableChars.isEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "書き込み可能なCharacteristicが見つかりませんでした",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        Text(
+                            text = label,
+                            color = if (isSelected) Color.Black else TextMuted,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
 
-        if (activeDevice != null && selectedCharKey == null) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "上のリストから書き込み可能Characteristicをタップしてください",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "通信ログ（直近${BleManager.MAX_LOGS}件 / 現在${logs.size}件）",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            TextButton(onClick = onClearLogs) {
-                Text("クリア")
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(1.dp, CockpitBorder, RoundedCornerShape(18.dp))
+            ) {
+                Crossfade(targetState = activeTab, label = "car_visual") { tab ->
+                    Image(
+                        painter = painterResource(
+                            id = if (tab == 0) R.drawable.ic_launcher else R.drawable.interior_bg
+                        ),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (activeTab == 0) "EXTERIOR" else "INTERIOR",
+                        color = TextPrimary.copy(alpha = 0.85f),
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp
+                    )
+                }
             }
         }
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.55f),
-            color = Color(0xFF0A0D12),
-            shape = RoundedCornerShape(8.dp)
-        ) {
-            if (logs.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "ログはまだありません",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        items(currentZones) { (zoneId, title, sub) ->
+            val saved = prefs.loadZone(zoneId)
+            val isSelected = selectedZone == zoneId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CockpitCard)
+                    .border(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) AccentGold else CockpitBorder,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .clickable { selectedZone = zoneId }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(saved.r, saved.g, saved.b))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    )
+                    Column {
+                        Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(sub, color = TextMuted, fontSize = 11.sp)
+                    }
+                }
+                Text(
+                    text = "${saved.brightness}%",
+                    color = if (isSelected) AccentGold else TextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        item {
+            val currentLabel = zoneLabelsJa[selectedZone] ?: "選択部位"
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CockpitCard)
+                    .border(1.dp, CockpitBorder, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(currentLabel, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(activeColor)
+                            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
                     )
                 }
-            } else {
-                LazyColumn(
-                    state = logListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+
+                ColorWheelPicker(
+                    r = r, g = g, b = b,
+                    modifier = Modifier.size(210.dp),
+                    onColorChanged = { nr, ng, nb -> r = nr; g = ng; b = nb },
+                    onColorCommit = { nr, ng, nb ->
+                        r = nr; g = ng; b = nb
+                        prefs.saveZone(selectedZone, nr, ng, nb, brightness.toInt())
+                        manager.setZoneColor(selectedZone, nr, ng, nb, brightness.toInt())
+                    }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    items(logs) { entry ->
-                        Text(
-                            text = "${entry.timestamp} [${entry.tag}] ${entry.message}",
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = when (entry.tag) {
-                                "TX", "BCAST" -> Color(0xFF4FC3F7)
-                                "TX-CB" -> Color(0xFF81C784)
-                                "ERR", "TX-FAIL", "TIMEOUT" -> Color(0xFFEF5350)
-                                "HCI" -> Color(0xFFFFB74D)
-                                else -> Color(0xFFD0D7E2)
-                            }
+                    presets.forEach { (_, rgb) ->
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(rgb.first, rgb.second, rgb.third))
+                                .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                                .clickable {
+                                    r = rgb.first; g = rgb.second; b = rgb.third
+                                    prefs.saveZone(selectedZone, rgb.first, rgb.second, rgb.third, brightness.toInt())
+                                    manager.setZoneColor(selectedZone, rgb.first, rgb.second, rgb.third, brightness.toInt())
+                                }
                         )
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("明るさ (RGB比)", color = TextMuted, fontSize = 12.sp)
+                        Text("${brightness.toInt()}%", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = brightness,
+                        onValueChange = { brightness = it },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = AccentGold,
+                            activeTrackColor = AccentGold,
+                            inactiveTrackColor = CockpitBorder
+                        ),
+                        onValueChangeFinished = {
+                            selectedSlotIndex?.let { idx ->
+                                if (idx in slotBrightness.indices) {
+                                    slotBrightness[idx] = brightness
+                                    prefs.saveSlotBrightness(idx, brightness.toInt())
+                                }
+                            }
+                            prefs.saveZone(selectedZone, r, g, b, brightness.toInt())
+                            manager.setZoneColor(selectedZone, r, g, b, brightness.toInt())
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "RGB $r · $g · $b",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            prefs.saveZone("all", r, g, b, brightness.toInt())
+                            manager.setZoneColor("all", r, g, b, brightness.toInt())
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = ButtonDefaults.outlinedButtonBorder.copy(
+                            width = 1.dp,
+                            brush = Brush.horizontalGradient(listOf(CockpitBorder, CockpitBorder))
+                        )
+                    ) {
+                        Text("全ゾーンにコピー", color = TextPrimary, fontSize = 11.sp)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { manager.setZonePower(selectedZone, true) },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AccentGold.copy(alpha = 0.22f),
+                            contentColor = AccentGold
+                        )
+                    ) {
+                        Text("$currentLabel ON", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { manager.setZonePower(selectedZone, false) },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CockpitCardAlt,
+                            contentColor = TextMuted
+                        )
+                    ) {
+                        Text("$currentLabel OFF", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CockpitCard)
+                    .border(1.dp, CockpitBorder, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("CUSTOM SLOTS", color = TextMuted, fontSize = 11.sp, letterSpacing = 1.2.sp)
+                    Text("タップで色+明るさ適用 / 長押し・＋で保存", color = TextMuted, fontSize = 10.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    customColors.forEachIndexed { index, c ->
+                        val slotBright = slotBrightness.getOrElse(index) { brightness }
+                        val isSlotSelected = selectedSlotIndex == index
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(c.r, c.g, c.b))
+                                    .border(
+                                        width = if (isSlotSelected) 2.dp else 1.5.dp,
+                                        color = if (isSlotSelected) AccentGold else Color.White.copy(alpha = 0.4f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            r = c.r; g = c.g; b = c.b
+                                            brightness = slotBright
+                                            selectedSlotIndex = index
+                                            prefs.saveZone(selectedZone, c.r, c.g, c.b, slotBright.toInt())
+                                            manager.setZoneColor(selectedZone, c.r, c.g, c.b, slotBright.toInt())
+                                        },
+                                        onLongClick = {
+                                            saveTargetSlot = index
+                                            showColorDialog = true
+                                        }
+                                    )
+                            )
+                            Text(
+                                "${slotBright.toInt()}%",
+                                color = if (isSlotSelected) AccentGold else TextMuted,
+                                fontSize = 9.sp
+                            )
+                        }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CockpitCardAlt)
+                                .border(1.5.dp, TextMuted, RoundedCornerShape(12.dp))
+                                .clickable { showColorDialog = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("+", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Light)
+                        }
+                        Text("追加", color = TextMuted, fontSize = 9.sp)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "DEVICE CHANNELS",
+                color = TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.5.sp,
+                modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+            )
+        }
+
+        items(LedDeviceSpec.TARGETS) { spec ->
+            val st = statuses[spec.id] ?: ConnState.DISCONNECTED
+            val dotColor = when (st) {
+                ConnState.CONNECTED -> Color(0xFF2EE67D)
+                ConnState.CONNECTING -> Color(0xFFFFC107)
+                ConnState.DISCONNECTED -> Color(0xFF4B5563)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CockpitCard)
+                    .border(1.dp, CockpitBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Column {
+                        Text(spec.displayName, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${spec.nameKeyword}  •  $st", color = TextMuted, fontSize = 11.sp)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CockpitCardAlt)
+                            .border(1.dp, CockpitBorder, RoundedCornerShape(8.dp))
+                            .clickable { manager.setSinglePower(spec, true) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("ON", color = Color(0xFF2EE67D), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CockpitCardAlt)
+                            .border(1.dp, CockpitBorder, RoundedCornerShape(8.dp))
+                            .clickable { manager.setSinglePower(spec, false) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("OFF", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -890,139 +728,127 @@ private fun GattSendTab(
 }
 
 @Composable
-private fun HciParserTab(
-    result: HciParseResult?,
-    isParsing: Boolean,
-    onPickFile: () -> Unit,
-    onSelectCommand: (AttWriteCommand) -> Unit
-) {
-    Column(
+private fun RgbBadge(label: String, value: Int, badgeColor: Color) {
+    Row(
         modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(badgeColor.copy(alpha = 0.22f))
+            .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Button(
-            onClick = onPickFile,
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !isParsing
-        ) {
-            Text("バグレポートZIP / btsnoop_hci.log を開く")
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (isParsing) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                CircularProgressIndicator(modifier = Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("btsnoop_hci.log を解析中...")
-            }
-        }
-
-        result?.let { parsed ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text(
-                        text = "ソース: ${parsed.sourceName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (parsed.error != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = parsed.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "抽出件数: ${parsed.commands.size}件（タップでタブ2のHex欄にセット）",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (parsed.commands.isNotEmpty()) {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp)
-                ) {
-                    items(parsed.commands, key = { it.index }) { cmd ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectCommand(cmd) },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "#${cmd.index}  ${cmd.opcodeName}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "Handle: ${cmd.handleHex}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = cmd.payloadHex.ifBlank { "(empty payload)" },
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } ?: run {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Androidバグレポート（.zip）または btsnoop_hci.log を選択すると\nHost -> Controller の ATT Write (0x12 / 0x52) を抽出します。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        Text(label, color = badgeColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(value.toString(), color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
-/** 0000fff0-0000-1000-8000-00805f9b34fb のような標準UUIDを 0xFFF0 と短く表示する */
-private fun shortServiceLabel(uuid: String): String {
-    val lower = uuid.lowercase()
-    return if (lower.startsWith("0000") && lower.endsWith("-0000-1000-8000-00805f9b34fb")) {
-        "0x" + lower.substring(4, 8).uppercase()
-    } else {
-        uuid.take(8).uppercase()
+@Composable
+private fun ColorWheelPicker(
+    r: Int,
+    g: Int,
+    b: Int,
+    modifier: Modifier = Modifier,
+    onColorChanged: (Int, Int, Int) -> Unit,
+    onColorCommit: (Int, Int, Int) -> Unit
+) {
+    val hsv = remember(r, g, b) {
+        FloatArray(3).also { AndroidColor.RGBToHSV(r, g, b, it) }
+    }
+    val hueColors = remember {
+        listOf(
+            Color(0xFFFF0000),
+            Color(0xFFFFFF00),
+            Color(0xFF00FF00),
+            Color(0xFF00FFFF),
+            Color(0xFF0000FF),
+            Color(0xFFFF00FF),
+            Color(0xFFFF0000)
+        )
+    }
+
+    fun pickColorAt(pos: Offset, width: Float, height: Float): Triple<Int, Int, Int> {
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = min(cx, cy)
+        val dx = pos.x - cx
+        val dy = pos.y - cy
+        val dist = sqrt(dx * dx + dy * dy).coerceAtMost(radius)
+        val angleRad = atan2(dy, dx)
+        var angleDeg = Math.toDegrees(angleRad.toDouble()).toFloat()
+        if (angleDeg < 0f) angleDeg += 360f
+        val sat = (dist / radius).coerceIn(0f, 1f)
+        val cInt = AndroidColor.HSVToColor(floatArrayOf(angleDeg, sat, 1f))
+        return Triple(AndroidColor.red(cInt), AndroidColor.green(cInt), AndroidColor.blue(cInt))
+    }
+
+    var latestColor by remember { mutableStateOf(Triple(r, g, b)) }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val picked = pickColorAt(offset, size.width.toFloat(), size.height.toFloat())
+                        latestColor = picked
+                        onColorCommit(picked.first, picked.second, picked.third)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            onColorCommit(latestColor.first, latestColor.second, latestColor.third)
+                        }
+                    ) { change, _ ->
+                        change.consume()
+                        val picked = pickColorAt(change.position, size.width.toFloat(), size.height.toFloat())
+                        latestColor = picked
+                        onColorChanged(picked.first, picked.second, picked.third)
+                    }
+                }
+        ) {
+            val radius = min(size.width, size.height) / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+
+            drawCircle(
+                brush = Brush.sweepGradient(hueColors, center = center),
+                radius = radius,
+                center = center
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White, Color.Transparent),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+
+            val angleRad = Math.toRadians(hsv[0].toDouble())
+            val dist = hsv[1] * radius
+            val px = center.x + (cos(angleRad) * dist).toFloat()
+            val py = center.y + (sin(angleRad) * dist).toFloat()
+
+            drawCircle(
+                color = Color.Black,
+                radius = 11f,
+                center = Offset(px, py),
+                style = Stroke(width = 3f)
+            )
+            drawLine(
+                color = Color.Black,
+                start = Offset(px - 16f, py),
+                end = Offset(px + 16f, py),
+                strokeWidth = 2.5f
+            )
+            drawLine(
+                color = Color.Black,
+                start = Offset(px, py - 16f),
+                end = Offset(px, py + 16f),
+                strokeWidth = 2.5f
+            )
+        }
     }
 }
